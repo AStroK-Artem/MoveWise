@@ -26,7 +26,7 @@
   background:white; border-radius:17px !important; border-color:var(--line) !important;
   box-shadow:0 3px 10px #203c6404 }
 :is(.st-key-trip,.st-key-wallet,.st-key-style,.st-key-analysis,.st-key-tasks,.st-key-compare,
-.st-key-pie,.st-key-chart,.st-key-breakdown,.st-key-projection) {
+.st-key-pie,.st-key-chart,.st-key-breakdown,.st-key-projection,.st-key-notes,.st-key-quote,.st-key-guide,.st-key-children_costs) {
   background:white; border:1px solid var(--line); border-radius:17px; padding:21px 24px }
 .section-title { display:flex; align-items:center; gap:10px; font-size:19px;
        font-weight:670; letter-spacing:-.4px; line-height:1.3; margin-bottom:1px }
@@ -76,3 +76,19 @@ table.grid { margin:0; width:100%; font-size:14px; border-collapse:collapse; tex
   [data-testid="stMainBlockContainer"] { padding:3.3rem 1rem }
   .sky { max-height:140px }
 }
+
+.quote-total { color:var(--sea); font-size:30px; letter-spacing:-.6px; font-weight:700; margin-bottom:-12px }
+.st-key-quote table.grid { font-size:13px }
+.st-key-quote .grid th,.st-key-quote .grid td { padding:8px 6px }
+.st-key-guide [data-testid="stExpander"] details { border-radius:11px !important }
+
+.summary .goal { padding-top:10px; border-top:1px solid #ffffff36 }
+.summary .goal strong { text-align:right; font-size:17px }
+.st-key-children_costs .grid td { padding:7px 8px }
+.st-key-children_costs table.grid { font-size:14px }
+
+.summary .other-total { color:#91f0dc; font-size:18px; font-weight:550; margin-top:3px }
+.converted { display:block; font-size:14px; letter-spacing:0; line-height:1.35;
+             font-weight:500; color:var(--muted); margin-top:3px }
+.summary .converted { font-size:13px; color:#bcd8e9; margin-top:0 }
+.st-key-children_costs .grid td:last-child { white-space:normal }

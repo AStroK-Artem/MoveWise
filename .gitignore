@@ -29,3 +29,26 @@ user_data/
 Thumbs.db
 Desktop.ini
 .DS_Store
+
+# Архивы, резервные копии и пакеты обновлений
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*.patch
+*.diff
+*.orig
+*.rej
+*~
+backup/
+backups/
+MoveWise-backup*/
+MoveWise-release-backup*/
+updates/
+temp/
+tmp/
+.movewise/
+*.local
+*.code-workspace

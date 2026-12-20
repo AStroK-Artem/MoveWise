@@ -7,7 +7,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 import streamlit as st
 
-from calculations import MONTHLY, ONCE, add_months
+from calculations import MONTHLY, ONCE, add_months, month_label, price_units
 
 
 ROOT = Path(__file__).parent
@@ -33,6 +33,16 @@ def rub(amount):
     return digits(amount) + " ₽"
 
 
+def dual(amount, result):
+    extra = result["quote"].equivalent(amount)
+    return f"{rub(amount)} ({extra})" if extra else rub(amount)
+
+
+def tile_amount(amount, result):
+    extra = result["quote"].equivalent(amount)
+    return rub(amount) + (f'<small class="converted">({extra})</small>' if extra else "")
+
+
 def percent(value):
     return f"{value:g}".replace(".", ",") + "%"
 
@@ -41,7 +51,7 @@ def duration(r):
     if r["wait"] is None:
         return "Не определён"
     if not r["wait"] and r["shortfall"]:
-        return "Сейчас хватает, к дате — нет"
+        return "Сейчас хватает"
     return f"{digits(r['wait'])} мес." if r["wait"] else "Цель достигнута"
 
 
@@ -74,31 +84,81 @@ def table(headers, rows, highlight=()):
 
 def summary(plan, r):
     image = b64encode((ROOT / "city.svg").read_bytes()).decode()
+    kids = ""
+    local = r["quote"].equivalent(r["total"])
+    secondary = f'<div class="other-total">({local})</div>' if local else ""
+    if plan["children"]:
+        kids = f'<div class="line">В том числе на детей<strong>{tile_amount(r["kids_total"], r)}</strong></div>'
     st.html(f"""
         <div class="summary">
           <div class="hint">Необходимо для переезда</div>
           <div class="big">{rub(r['total'])}</div>
+          {secondary}
+          {kids}
           <img alt="" class="sky" src="data:image/svg+xml;base64,{image}">
           <div class="line">Готовность к переезду<strong class="accent">{percent(r['ready'])}</strong></div>
           <div class="track"><div style="width:{r['ready']}%"></div></div>
-          <div class="line">Накоплено<strong>{rub(plan['saved'])}</strong></div>
-          <div class="line">Осталось собрать<strong>{rub(r['gap'])}</strong></div>
+          <div class="line">Накоплено<strong>{tile_amount(plan['saved'], r)}</strong></div>
+          <div class="line">Осталось собрать<strong>{tile_amount(r['gap'], r)}</strong></div>
           <div class="line">Срок накопления<strong>{duration(r)}</strong></div>
+          <div class="line goal">Когда хватит денег<strong class="accent">{ready_month(r)}</strong></div>
         </div>""")
+
+
+def ready_month(r):
+    if r["wait"] is None:
+        return "Нет взносов"
+    if not r["wait"]:
+        return "Уже накоплено"
+    return month_label(r["goal"]) if r["goal"] else "Позже 9999 года"
+
+
+def deadline_message(plan, r):
+    if r["periods"] is None:
+        return
+    when = month_label(plan["date"])
+    if not r["periods"]:
+        if r["gap"]:
+            st.warning(f"{when} · В этом месяце нужно дополнительно {dual(r['gap'], r)}. "
+                       "Первый регулярный взнос будет в следующем месяце.")
+        else:
+            st.success(f"{when} · Сумма уже собрана.")
+        return
+    result = f"{when} · Взносов до переезда — {r['periods']}. "
+    if r["required"]:
+        result += f"Нужно откладывать минимум **{dual(r['required'], r)} в месяц**. "
+    if r["shortfall"]:
+        st.warning(result + f"При текущем темпе не хватит **{dual(r['shortfall'], r)}**.")
+    else:
+        st.success(result + f"Денег хватит. Ожидаемые накопления — **{dual(r['at_move'], r)}**.")
 
 
 def warnings(r):
     if r["balance"] < 0:
-        st.warning(f"Сейчас расходы выше дохода на {rub(-r['balance'])} в месяц. "
+        st.warning(f"Сейчас расходы выше дохода на {dual(-r['balance'], r)} в месяц. "
                    "Без изменения бюджета накопления будут уменьшаться.")
-        if r["shortfall"] and r["periods"]:
-            st.warning(f"К дате переезда не хватит {rub(r['shortfall'])} с учётом текущего дефицита.")
     elif not r["savings"] and r["gap"]:
-        st.warning("Доход равен расходам. Без дополнительных взносов достичь цели не получится.")
+        st.warning("Ежемесячный взнос равен нулю. Пока нельзя определить срок накопления.")
+    if r["free"] is None:
+        return
     if r["free"] < 0:
-        st.warning(f"После переезда будет не хватать {rub(-r['free'])} в месяц.")
+        st.warning(f"После переезда будет не хватать {dual(-r['free'], r)} в месяц.")
     elif r["free"] == 0:
         st.info("После переезда на непредвиденные расходы не останется свободных денег.")
+
+
+def children_costs(plan, r):
+    with st.container(key="children_costs"):
+        heading(f"Дети в бюджете · {plan['children']}", "list")
+        kids = r["kids"]
+        rows = [("Продукты", dual(kids["food"], r)), ("Транспорт", dual(kids["transport"], r)),
+                ("Сад, кружки и прочее", dual(kids["child"], r)), ("В месяц", dual(r["kids_monthly"], r)),
+                ("Билеты", dual(kids["ticket"], r)), ("Документы", dual(kids["documents"], r)),
+                ("Разово", dual(r["kids_once"], r))]
+        table(["Расходы на всех детей", "Сумма"], rows, ["В месяц", "Разово"])
+        st.markdown(f"С учётом резерва за {plan['months']} мес. в бюджет уже входит **{dual(r['kids_total'], r)}**.")
+        st.caption(f"{rub(r['kids_monthly'])} × {plan['months']} + {rub(r['kids_once'])}. "
+                   "Детские тарифы можно менять в разделе «Настроить цены маршрута».")
 
 
 def plot(fig, height=330):
@@ -120,7 +180,7 @@ def pie(r):
     amounts = r["amounts"]
     keys = [k for k in MONTHLY if amounts[k]]
     fig = go.Figure(go.Pie(labels=[MONTHLY[k] for k in keys], values=[amounts[k] for k in keys],
-                           customdata=[rub(amounts[k]) for k in keys], hole=.62, sort=False,
+                           customdata=[dual(amounts[k], r) for k in keys], hole=.62, sort=False,
                            marker=dict(colors=COLORS, line=dict(color="white", width=2)),
                            textinfo="none", hovertemplate="%{label}<br>%{customdata}<extra></extra>"))
     fig.update_layout(legend=dict(orientation="h", y=-.08, x=.5, xanchor="center", font_size=12))
@@ -130,52 +190,51 @@ def pie(r):
 
 def projection(plan, r, today):
     # При очень далёкой цели ограничиваем число точек на графике.
-    end = max(1, r["wait"] or r["periods"])
+    end = max(1, r["wait"] or 0, r["periods"] or 0)
     months = list(range(0, end, max(1, end // 180))) + [end]
+    for milestone in (r["wait"], r["periods"]):
+        if milestone and milestone not in months:
+            months.append(milestone)
+    months.sort()
     values = [plan["saved"] + i * r["balance"] for i in months]
     dates = [add_months(today, i) for i in months]
-    labels = [[d.strftime("%d.%m.%Y") if d else f"{digits(i)} мес.", rub(v)]
+    labels = [[month_label(d) if d else f"{digits(i)} мес.", dual(v, r)]
               for i, d, v in zip(months, dates, values)]
     fig = go.Figure(go.Scatter(x=months, y=values, fill="tozeroy", fillcolor="#e1f6f2",
                                line=dict(color=TEAL, width=3), customdata=labels,
                                mode="lines+markers" if end < 25 else "lines",
                                hovertemplate="%{customdata[0]}<br>%{customdata[1]}<extra></extra>"))
     fig.add_hline(y=r["total"], line_color=BLUE, line_dash="dot")
-    fig.update_xaxes(title=dict(text="Месяцы до переезда" if end == r["periods"] else "Месяцы от начала плана",
+    if r["periods"] is not None:
+        fig.add_vline(x=r["periods"], line_color="#e7a74c", line_dash="dash")
+    fig.update_xaxes(title=dict(text="Месяцы от начала плана",
                                 standoff=10), dtick=1 if end < 12 else None, automargin=True)
     fig.update_yaxes(tickformat=",.0f", ticksuffix=" ₽", automargin=True, gridcolor="#e7eef4", rangemode="tozero")
     plot(fig, 325)
-    if r["at_move"] < 0:
+    if values[-1] < 0:
         st.caption("Значения ниже нуля показывают расходы, на которые уже не хватит накоплений.")
-    st.caption(f"Пунктиром отмечена цель {rub(r['total'])}. Доход и расходы до переезда постоянны.")
+    st.caption(f"Горизонтальный пунктир — цель {rub(r['total'])}. "
+               + ("Вертикальный — месяц переезда." if plan["date"] else "Первый взнос — в следующем месяце."))
 
 
 def report(plan, r, today):
-    tiles(("Необходимый бюджет", rub(r["total"]), "teal"),
-          ("Разовые расходы", rub(r["once"]), ""),
-          (f"Резерв на {plan['months']} мес.", rub(r["reserve"]), ""),
-          ("Расходы в месяц", rub(r["monthly"]), ""))
+    if r["quote"].code != "RUB":
+        st.caption(r["quote"].label() + " · В скобках указан эквивалент по этому курсу.")
+    tiles(("Необходимый бюджет", tile_amount(r["total"], r), "teal"),
+          ("Разовые расходы", tile_amount(r["once"], r), ""),
+          (f"Резерв на {plan['months']} мес.", tile_amount(r["reserve"], r), ""),
+          ("Расходы в месяц", tile_amount(r["monthly"], r), ""))
     with st.container(key="projection"):
         heading("Финансовая готовность", "chart")
         st.progress(r["ready"] / 100, text=f"Собрано {percent(r['ready'])}  ·  "
                     f"{rub(plan['saved'])} из {rub(r['total'])}")
-        goal = r["goal"].strftime("%d.%m.%Y") if r["goal"] else "Не определена"
-        if r["wait"] and not r["goal"]:
-            goal = "Позже 9999 года"
-        tiles(("Осталось собрать", rub(r["gap"]), ""),
-              ("Накопления в месяц", rub(r["savings"]), ""),
+        tiles(("Осталось собрать", tile_amount(r["gap"], r), ""),
+              ("Накопления в месяц", tile_amount(r["savings"], r), ""),
               ("Срок накопления", duration(r), ""),
-              ("Дата достижения цели", goal, "teal"))
-        if not r["gap"] and r["shortfall"]:
-            st.info(f"Сегодня сумма собрана. Прогноз на дату переезда с учётом расходов — {rub(r['at_move'])}.")
-        elif not r["gap"]:
-            st.success("Средств уже достаточно. Обязательный взнос в месяц — 0 ₽.")
-        elif not r["periods"]:
-            st.warning(f"До переезда меньше месяца. Внесите {rub(r['gap'])} разово до выбранной даты.")
-        else:
-            message = st.success if r["savings"] >= r["required"] else st.warning
-            message(f"К {plan['date']:%d.%m.%Y} нужно откладывать минимум {rub(r['required'])} "
-                    f"в месяц. Полных месяцев до переезда — {r['periods']}.")
+              ("Когда хватит денег", ready_month(r), "teal"))
+        deadline_message(plan, r)
+        if plan["date"] is None and r["wait"]:
+            st.caption("Срок рассчитан по ежемесячному взносу. Первый взнос — в следующем месяце.")
         warnings(r)
     a, b = st.columns(2)
     with a.container(key="pie"):
@@ -185,14 +244,23 @@ def report(plan, r, today):
         heading("Динамика накоплений", "chart")
         projection(plan, r, today)
     free = r["free"]
-    tiles(("Доход после переезда", rub(plan["future"]), ""),
-          ("Расходы после переезда", rub(r["monthly"]), ""),
-          ("Свободно в месяц", rub(free), "red" if free < 0 else "teal"))
+    if free is None:
+        st.info(f"Чтобы покрывать расходы после переезда, семье нужно **{dual(r['monthly'], r)} в месяц**. "
+                "Будущий доход пока неизвестен, поэтому остаток не рассчитан.")
+    else:
+        tiles(("Доход после переезда", tile_amount(plan["future"], r), ""),
+              ("Расходы после переезда", tile_amount(r["monthly"], r), ""),
+              ("Свободно в месяц" if free >= 0 else "Не хватает в месяц",
+               tile_amount(abs(free), r), "red" if free < 0 else "teal"))
+    if plan["children"]:
+        children_costs(plan, r)
     with st.container(key="breakdown"):
         heading("Расшифровка расходов", "list")
+        units = price_units(plan)
         for title, group, total in [("Ежемесячно", MONTHLY, r["monthly"]), ("Разово", ONCE, r["once"])]:
-            rows = [(label, rub(r["amounts"][key])) for key, label in group.items()]
-            table([title, "Сумма"], rows + [("Итого", rub(total))], ["Итого"])
+            rows = [(label, dual(r["amounts"][key], r)) for key, label in group.items()
+                    if units.get(key, 1)]
+            table([title, "Сумма"], rows + [("Итого", dual(total, r))], ["Итого"])
         st.caption("К разовым затратам добавляется резерв на выбранное число месяцев. "
                    "Первый месяц аренды уже включён в резерв, залог учитывается отдельно.")
 
@@ -201,9 +269,12 @@ def comparison(results):
     minimum = min(r["total"] for r in results.values())
     best = [city for city, r in results.items() if r["total"] == minimum]
     st.success(f"Минимальный бюджет — {', '.join(best)} · {rub(minimum)}")
-    rows = [(city, rub(r["amounts"]["rent"]), rub(r["monthly"]), rub(r["total"]),
+    rows = [(city, dual(r["amounts"]["rent"], r), dual(r["monthly"], r), dual(r["total"], r),
              percent(r["ready"]), duration(r)) for city, r in results.items()]
     table(["Город", "Аренда", "В месяц", "С резервом", "Готовность", "Срок"], rows, best)
+    quotes = dict.fromkeys(r["quote"].label() for r in results.values() if r["quote"].code != "RUB")
+    if quotes:
+        st.caption("  \n".join(quotes))
     # Указываем ключ результата и соответствующий ему столбец таблицы.
     metrics = {"Бюджет с резервом": ("total", 3), "Аренда": ("rent", 1),
                "Расходы в месяц": ("monthly", 2), "Готовность": ("ready", 4),
@@ -213,7 +284,7 @@ def comparison(results):
     values = [r["amounts"]["rent"] if key == "rent" else r[key] for r in results.values()]
     if None in values:
         st.caption("Для городов без доступного срока накопления столбец не строится.")
-    labels = [row[column] for row in rows]
+    labels = [row[column].split(" (≈")[0] for row in rows]
     fig = go.Figure(go.Bar(x=list(results), y=values, text=labels, textposition="outside",
                            cliponaxis=False, marker_color=[TEAL if c in best else BLUE for c in results],
                            hovertemplate="%{x}<br>%{text}<extra></extra>"))
@@ -221,4 +292,4 @@ def comparison(results):
     fig.update_xaxes(automargin=True, tickangle=-25 if len(results) > 3 else 0)
     fig.update_yaxes(visible=False, range=[0, max([v or 0 for v in values] + [1]) * 1.2])
     plot(fig)
-    st.caption("Бирюзовым выделен минимальный бюджет с резервом при выбранном уровне жизни.")
+    st.caption("Бирюзовым выделен минимальный бюджет с резервом для выбранного сценария расходов.")
