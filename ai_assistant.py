@@ -1,6 +1,7 @@
 """Подключение только к локальному серверу Ollama."""
 
 import json
+import re
 
 import requests
 
@@ -8,18 +9,19 @@ from calculations import MONTHLY, ONCE, month_label
 
 
 URL = "http://localhost:11434/api"
-MODEL = "qwen2.5:3b"
+MODEL = "qwen3:4b-instruct"
+MODELS = (MODEL, "qwen2.5:3b")
 SECTIONS = ["Ответ", "Что проверить", "Следующий шаг"]
 
 
-def status():
+def status(model=MODEL):
     """Проверяем отдельно доступность сервера и наличие модели."""
     try:
         response = requests.get(f"{URL}/tags", timeout=2)
         response.raise_for_status()
         names = [m["name"] for m in response.json()["models"]]
-        if MODEL not in names:
-            return False, f"Модель не найдена. Выполните ollama pull {MODEL}"
+        if model not in names:
+            return False, f"Модель не найдена. Выполните ollama pull {model}"
         return True, "Ollama подключена"
     except (requests.RequestException, ValueError, KeyError, TypeError):
         return False, "Нет связи с Ollama. Запустите приложение Ollama или команду ollama serve."
@@ -102,50 +104,91 @@ def suggested_questions(plan, r):
             "Проверить жильё": housing}
 
 
-def analyze(data, user_question="Что в плане переезда требует внимания в первую очередь?"):
-    """Модель отвечает на конкретный вопрос, пользуясь расчётами Python."""
+def analyze(data, user_question="Что в плане переезда требует внимания в первую очередь?",
+            *, model=MODEL, custom=False):
+    """Свободный вопрос требует только ответа. У быстрых советов есть ещё два поля."""
     instruction = (
-        "Ты помощник по подготовке к переезду. Отвечай по-русски, на вы. "
-        "Сначала прямо ответь на вопрос пользователя о его переезде с учётом анкеты. "
-        "Не пересказывай финансовый отчёт. Не выдумывай факты, адреса, цены и законы. "
-        "Не рассчитывай суммы. Не пиши цифры. Если данных мало, укажи, что уточнить. "
-        "Информацию о документах, экзаменах и перевозке бери только из памятки. Учитывай цель переезда. "
-        "Различай требования работодателя, вуза и миграционной программы. Не назначай экзамен по городу. "
-        "Если ответа в памятке нет, "
-        "предложи уточнить требования у компетентной службы. Смета подготовки показана отдельно. "
-        "Не давай юридических советов. Резерв не является доходом. "
-        "В поле «Ответ» дай конкретный совет с обоснованием в двух предложениях. "
-        "В поле «Что проверить» укажи один риск или условие, от которого зависит решение. "
-        "В поле «Следующий шаг» дай одну короткую выполнимую задачу для чек-листа. "
-        "Начни её с глагола в неопределённой форме, не более 180 символов."
+        "Вы консультант по переезду. Сразу отвечайте на конкретный вопрос по-русски, "
+        "естественно и кратко. Давайте содержательные советы без пересказа анкеты. "
+        "Берите данные из анкеты, условия вопроса имеют приоритет. Явно отмечайте "
+        "гипотетические сценарии и допущения. Не выдавайте неподтверждённые сведения за факты. "
+        "Если для расчёта не хватает данных, задайте уточняющий вопрос. "
+        "Вычисляйте самостоятельно. При любом финансовом расчёте обязательно укажите в поле "
+        "«Ответ» итоговую сумму с валютой и формулу с исходными числами и результатом. "
+        "Разделяйте тысячи пробелами. Указывайте период и учитывайте только нужные статьи. "
+        "Различайте первоначальные расходы, новые расходы и экономию. "
+        "Экономия = первоначальные расходы минус новые расходы за тот же период. "
+        "При пересчёте сохраняйте неизменные статьи. В анкете общий бюджет переезда — это "
+        "«Цель с резервом»: все разовые расходы плюс резерв на указанный срок. "
+        "Не учитывайте одну статью дважды. Взнос в месяц — накопления до переезда. "
+        "Для прогноза остатка нужен доход после переезда. Если он неизвестен, не судите о дефиците. "
+        "Перед ответом перепроверьте арифметику и сверьте итог с суммой составляющих. "
+        "В совете без запроса на расчёт предложите конкретные действия. Не назначайте новые цены "
+        "и скидки самостоятельно даже в качестве примера. "
+        "Документы, правила перевозки и экзамены объясняйте только по памятке для цели переезда. "
+        "Не придумывайте цены, законы, ссылки или курсы. Не давайте юридических заключений. "
     )
+    if custom:
+        instruction += (
+            "Пишите свободно в поле «Ответ». Для расчёта запишите полное равенство с валютой. "
+            "За жильё берите строку «Аренда жилья» на всю семью за месяц и срок из вопроса. "
+            "Залог и коммунальные услуги включайте только по запросу. Не путайте срок с резервом. "
+            "Поле «Следующий шаг» можно пропустить. Оно нужно только для уместной задачи."
+        )
+    else:
+        instruction += (
+            "В «Ответ» дайте совет по вопросу с обоснованием. В «Что проверить» назовите один риск. "
+            "В «Следующий шаг» предложите короткое действие для чек-листа с глаголом в начале."
+        )
     question = (f"Анкета и расчёты в рублях: {json.dumps(data, ensure_ascii=False)}\n"
-                f"Вопрос о переезде: {user_question}\n"
-                "Таблица с суммами уже показана пользователю. Дай только качественный совет "
-                "без перечисления цен, сумм, дат и цифр.")
-    schema = {"type": "object", "required": SECTIONS,
-              "properties": {title: {"type": "string"} for title in SECTIONS}}
+                f"Вопрос о переезде: {user_question}")
+    if custom and re.search(r"жиль|аренд|квартир", user_question, re.I):
+        rent = data.get("Расходы в месяц после переезда", {}).get("Аренда жилья")
+        if rent is not None:
+            question += f"\nАренда из анкеты за один месяц для всей семьи = {rent} ₽."
+    fields = ["Ответ", "Следующий шаг"] if custom else SECTIONS
+    required = ["Ответ"] if custom else SECTIONS
+    schema = {"type": "object", "required": required,
+              "properties": {title: {"type": "string"} for title in fields}}
     schema["properties"]["Следующий шаг"]["maxLength"] = 180
     payload = {
-        "model": MODEL, "stream": False, "format": schema,
+        "model": model, "stream": False, "format": schema,
         "messages": [{"role": "system", "content": instruction},
                      {"role": "user", "content": question}],
-        "options": {"temperature": 0.15, "num_predict": 900, "num_ctx": 6144},
+        "options": {"temperature": 0.1, "num_predict": 650, "num_ctx": 6144},
     }
+    if model == MODEL:
+        # У Qwen3 в общий лимит входят и рассуждения, и JSON с ответом.
+        payload["options"]["num_predict"] = 3072
+    # Повторяем один раз, если вместо вычисления пришло описание метода.
+    math_request = custom and re.search(
+        r"рассчита|посчита|вычисл|сколько.*(?:денег|аренд|жиль|рубл|отлож|накоп|месяц)",
+        user_question, re.I | re.S)
     try:
-        response = requests.post(f"{URL}/chat", json=payload, timeout=(3, 180))
-        response.raise_for_status()
-        answer = json.loads(response.json()["message"]["content"])
-        if not all(isinstance(answer[k], str) and answer[k].strip() for k in SECTIONS):
-            raise ValueError
-        if len(answer["Следующий шаг"].strip()) > 180:
-            raise ValueError
-        if any(any(c.isdigit() for c in answer[k]) for k in SECTIONS):
-            raise RuntimeError("В ответе есть непроверенные числа. Попробуйте запросить анализ ещё раз.")
-        return {k: answer[k].strip() for k in SECTIONS}
+        for attempt in range(2):
+            response = requests.post(f"{URL}/chat", json=payload, timeout=(3, 180))
+            response.raise_for_status()
+            answer = json.loads(response.json()["message"]["content"])
+            if not all(isinstance(answer[k], str) and answer[k].strip() for k in required):
+                raise ValueError
+            result = {k: answer[k].strip() for k in fields
+                      if isinstance(answer.get(k), str) and answer[k].strip()}
+            if len(result.get("Следующий шаг", "")) > 180:
+                if not custom:
+                    raise ValueError
+                result.pop("Следующий шаг")
+            text = result["Ответ"]
+            if not math_request or re.search(r"=\s*[^\d\n]{0,8}\d", text) or text.rstrip().endswith("?"):
+                return result
+            if attempt == 0:
+                payload["messages"].append({"role": "user", "content":
+                    "Напишите конкретный расчёт цифрами в формате A × B = C с единицами. "
+                    "Выберите нужный знак операции. Если данных мало, задайте вопрос."})
+        result["Примечание"] = "Модель не показала полное равенство. Проверьте ответ по смете."
+        return result
     except requests.Timeout as error:
-        raise RuntimeError("Время ожидания истекло. Повторите запрос к Ollama.") from error
+        raise RuntimeError("Время ожидания истекло. Попробуйте другую модель.") from error
     except requests.RequestException as error:
-        raise RuntimeError("Ошибка запроса. Проверьте Ollama и наличие модели qwen2.5:3b.") from error
+        raise RuntimeError(f"Ошибка запроса. Проверьте Ollama и наличие модели {model}.") from error
     except (ValueError, KeyError, TypeError) as error:
         raise RuntimeError("Модель вернула неполный ответ. Запросите анализ ещё раз.") from error

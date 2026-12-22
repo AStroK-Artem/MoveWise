@@ -566,9 +566,10 @@ def assistant(p, r, cities):
     data["Выбранные услуги без цены"] = missing
     answers = state.setdefault("answers", {})
     with panel:
-        online, message = ai.status()
+        model = st.radio("Модель Ollama", ai.MODELS, horizontal=True, key="qwen-model", persist_state="session")
+        online, message = ai.status(model)
         if online:
-            st.badge(f"{message} · {ai.MODEL}", color="green")
+            st.badge(f"{message} · {model}", color="green")
         else:
             st.warning(message + " Памятка, поиск и смета доступны без ИИ.")
             st.button("Проверить подключение")
@@ -576,6 +577,7 @@ def assistant(p, r, cities):
                         persist_state="session")
         st.caption("Нажмите на вопрос для ответа. На внешние сайты отправляется только запрос страницы. "
                    "Анкета и ваш вопрос остаются на компьютере.")
+        custom = False
         prompt = ""
         questions = quick_questions(p, r, cities)
         per_row = 2 if len(questions) == 4 else 3
@@ -596,17 +598,21 @@ def assistant(p, r, cities):
                                     persist_state="session").strip()
                 if st.form_submit_button("Спросить ИИ", type="primary"):
                     if text:
+                        custom = True
                         prompt = text
                     else:
                         st.warning("Введите вопрос.")
         if prompt:
             kind = lookup.topic(prompt)
             pages = lookup.sources(kind, topics, sources)
-            answers[route] = dict(data=data, question=prompt, kind=kind, pages=pages, web=web,
+            answers[route] = dict(data=data, model=model, question=prompt, kind=kind, pages=pages, web=web,
                                   hits=[], time="", advice=None, error="")
         if route not in answers:
             return
         result = answers[route]
+        if result.get("model") != model:
+            st.info("Модель изменилась. Задайте вопрос ещё раз.")
+            return
         if result["data"] != data:
             st.warning("План или цель изменились. Нажмите на вопрос ещё раз для нового ответа.")
             return
@@ -639,7 +645,7 @@ def assistant(p, r, cities):
                 context["Выбор центра"] = "Ссылку на центр даёт поле «Где сдать экзамен». Не выдумывай адресов."
             with st.spinner("Qwen готовит рекомендации…"):
                 try:
-                    result["advice"] = ai.analyze(context, prompt)
+                    result["advice"] = ai.analyze(context, prompt, model=model, custom=custom)
                 except RuntimeError as error:
                     result["error"] = str(error)
         if result["error"]:
@@ -651,9 +657,11 @@ def assistant(p, r, cities):
             elif not online and kind == "plan":
                 st.caption("Для ответа на этот вопрос запустите Ollama и нажмите на вопрос ещё раз.")
             return
-        st.caption("Совет Qwen по анкете и сохранённым данным. Модель может ошибаться.")
+        st.caption("Ответ Qwen. Модель может ошибаться. Сверьте расчёт с финансовым отчётом.")
         for title, paragraph in answer.items():
-            st.html(f'<div class="advice"><strong>{title}</strong>{escape(paragraph)}</div>')
+            st.html(f'<div class="advice"><strong>{title}</strong>{escape(paragraph).replace(chr(10), "<br>")}</div>')
+        if not answer.get("Следующий шаг"):
+            return
         add, show = st.columns(2)
         if add.button("Добавить в чек-лист", icon=":material/add_task:", key="save-advice"):
             warning = save_task(answer["Следующий шаг"], personal, suggested)

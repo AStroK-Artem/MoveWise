@@ -116,6 +116,25 @@ class BudgetTests(unittest.TestCase):
         family = checklist(self.plan, True)
         self.assertEqual(len(family), len(simple) + 4)
 
+    @patch("requests.post")
+    def test_ollama_numeric_answer(self, post):
+        question = "Сколько отложить только на аренду за 5 месяцев?"
+        self.assertEqual(lookup.topic(question), "plan")
+        self.prices["rent"] = 37000
+        data = ai.context(self.plan, self.result(), self.cities)
+        self.assertEqual(data["Расходы в месяц после переезда"]["Аренда жилья"], 37000)
+        answer = {"Ответ": "37 000 ₽ × 5 = 185 000 ₽", "Что проверить": "Повышение на 10%",
+                  "Следующий шаг": "Уточнить цену на 5 месяцев"}
+        post.return_value.json.return_value = {"message": {"content": json.dumps(answer)}}
+        self.assertEqual(ai.analyze(data, question), answer)
+        self.assertIn(question, post.call_args.kwargs["json"]["messages"][1]["content"])
+
+    @patch("requests.post")
+    def test_ollama_rejects_incomplete_answer(self, post):
+        post.return_value.json.return_value = {"message": {"content": '{"Ответ":"185000"}'}}
+        with self.assertRaises(RuntimeError):
+            ai.analyze({}, "Сколько стоит аренда?")
+
     def test_ollama_offline(self):
         with patch("requests.get", side_effect=requests.ConnectionError):
             self.assertFalse(ai.status()[0])
